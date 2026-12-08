@@ -8,6 +8,22 @@ function escAttr(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
 
+/** 所有可选时间区间（新增区间只需在这里加一行，HTML 里加对应按钮） */
+const TIME_RANGES = [
+  { days: 7, label: '1周' },
+  { days: 30, label: '1月' },
+  { days: 90, label: '3月' },
+  { days: 180, label: '6月' },
+  { days: 365, label: '1年' },
+  { days: 1095, label: '3年' },
+  { days: 1825, label: '5年' },
+  { days: 3650, label: '10年' },
+  { days: 5475, label: '15年' },
+  { days: 7300, label: '20年' },
+];
+const ALL_RANGE_DAYS = TIME_RANGES.map(r => r.days);
+const COMMON_RANGE_DAYS = [7, 30, 90, 365, 1825, 3650];
+
 const Dashboard = {
   assets: [],
   latestData: {},
@@ -109,6 +125,30 @@ const Dashboard = {
       });
     });
 
+    // 时间区间配置面板：勾了才显示，设置存 localStorage
+    const cfgBtn = document.getElementById('range-config-btn');
+    const cfgPanel = document.getElementById('range-config-panel');
+    cfgBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = cfgPanel.hidden;
+      cfgPanel.hidden = !willOpen;
+      if (willOpen) this.renderRangeConfig();
+    });
+    document.getElementById('range-config-close')?.addEventListener('click', () => {
+      cfgPanel.hidden = true;
+    });
+    document.getElementById('range-config-all')?.addEventListener('click', () => {
+      this.setVisibleRanges([...ALL_RANGE_DAYS]);
+    });
+    document.getElementById('range-config-common')?.addEventListener('click', () => {
+      this.setVisibleRanges([...COMMON_RANGE_DAYS]);
+    });
+    document.addEventListener('click', (e) => {
+      if (!cfgPanel || cfgPanel.hidden) return;
+      if (cfgPanel.contains(e.target) || cfgBtn.contains(e.target)) return;
+      cfgPanel.hidden = true;
+    });
+
     document.getElementById('show-ma').addEventListener('change', (e) => {
       Storage.saveSettings({ showMA: e.target.checked });
       ChartModule.toggleMA(e.target.checked);
@@ -122,6 +162,62 @@ const Dashboard = {
         document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
       });
     });
+  },
+
+  // ===== 时间区间显示配置 =====
+  /** 读取可见区间；没存过=全部显示；至少保留一个，脏数据自动兜底 */
+  getVisibleRanges() {
+    const saved = Storage.getSettings().visibleRanges;
+    const list = Array.isArray(saved)
+      ? ALL_RANGE_DAYS.filter(d => saved.includes(d))
+      : [...ALL_RANGE_DAYS];
+    return list.length ? list : [...ALL_RANGE_DAYS];
+  },
+
+  applyVisibleRanges() {
+    const visible = this.getVisibleRanges();
+    document.querySelectorAll('.range-btn').forEach(b => {
+      b.classList.toggle('range-hidden', !visible.includes(parseInt(b.dataset.range, 10)));
+    });
+    // 当前选中的区间被隐藏了 → 自动切到第一个可见的，避免图表停在不可见的区间
+    const settings = Storage.getSettings();
+    if (!visible.includes(settings.timeRange)) {
+      Storage.saveSettings({ timeRange: visible[0] });
+    }
+  },
+
+  renderRangeConfig() {
+    const grid = document.getElementById('range-config-grid');
+    if (!grid) return;
+    const visible = this.getVisibleRanges();
+    grid.innerHTML = TIME_RANGES.map(r => `
+      <label class="range-config-item">
+        <input type="checkbox" value="${r.days}"${visible.includes(r.days) ? ' checked' : ''}>
+        <span>${r.label}</span>
+      </label>
+    `).join('');
+    grid.querySelectorAll('input').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const picked = [...grid.querySelectorAll('input:checked')].map(i => parseInt(i.value, 10));
+        if (picked.length === 0) {
+          cb.checked = true;
+          App.toast('至少保留一个时间区间');
+          return;
+        }
+        this.setVisibleRanges(ALL_RANGE_DAYS.filter(d => picked.includes(d)));
+      });
+    });
+  },
+
+  setVisibleRanges(days) {
+    Storage.saveSettings({ visibleRanges: ALL_RANGE_DAYS.filter(d => days.includes(d)) });
+    this.renderRangeConfig();
+    this.applyVisibleRanges();
+    const range = Storage.getSettings().timeRange;
+    document.querySelectorAll('.range-btn').forEach(b => {
+      b.classList.toggle('active', parseInt(b.dataset.range, 10) === range);
+    });
+    App.loadAssetDetail(this.selectedId, range);
   },
 
   async render() {
@@ -148,9 +244,10 @@ const Dashboard = {
       if (!this.assets.some(a => a.id === this.selectedId)) {
         this.selectedId = this.assets[0].id;
       }
+      this.applyVisibleRanges();
       const settings = Storage.getSettings();
       document.querySelectorAll('.range-btn').forEach(b => {
-        b.classList.toggle('active', parseInt(b.dataset.range) === settings.timeRange);
+        b.classList.toggle('active', parseInt(b.dataset.range, 10) === settings.timeRange);
       });
       document.getElementById('show-ma').checked = settings.showMA !== false;
       await App.loadAssetDetail(this.selectedId, settings.timeRange);

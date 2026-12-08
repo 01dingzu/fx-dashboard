@@ -456,6 +456,79 @@ body {
 .rate-change.flat { color: var(--neutral); }
 
 /* ===== 时间范围 ===== */
+/* 时间区间：可勾选显示哪些按钮，配置存 localStorage */
+.time-range-row {
+  position: relative;
+  margin-bottom: 16px;
+}
+.time-range-row .time-range-tabs { margin-bottom: 0; }
+.range-hidden { display: none !important; }
+
+.range-config-btn {
+  padding: 6px 12px;
+  margin-left: 4px;
+  background: transparent;
+  border: 1px dashed var(--border);
+  color: var(--text-tertiary);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: inherit;
+  transition: all 0.2s;
+}
+.range-config-btn:hover { color: var(--text); border-color: var(--text-secondary); }
+
+.range-config-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 270px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+  padding: 12px;
+}
+.range-config-panel[hidden] { display: none; }
+.range-config-head {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-bottom: 10px;
+}
+.range-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px 12px;
+}
+.range-config-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.range-config-foot {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.range-config-foot button {
+  flex: 1;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.range-config-foot button:hover { color: var(--text); border-color: var(--text-secondary); }
+
 .time-range-tabs {
   display: flex;
   flex-wrap: wrap;

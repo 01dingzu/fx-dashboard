@@ -24,8 +24,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // 允许用 FX_DATA_DIR 指向别处：测试脚本靠它把写入引到临时目录，不碰真实 data/
 const DATA_DIR = process.env.FX_DATA_DIR || join(__dirname, '..', 'data');
-const HISTORY_DAYS = 3650; // 10 年历史（看板最长 10 年 + 余量）
-const CN_INDEX_DAYS = 1825; // A 股指数只保留 5 年（国内源拉不到更久，避免 10 年线上半截曲线）
+const HISTORY_DAYS = 7300; // 20 年历史（看板最长 20 年 + 余量）
+const CN_INDEX_DAYS = 7300; // A 股指数放开到 20 年：东财 limit=10000 实测可拉满（沪深300 2005 年起）
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -212,9 +212,9 @@ function trimSeries(arr, days = HISTORY_DAYS) {
   return arr.filter(item => item.date >= cutoff);
 }
 
-/** 拉取美国财政部官方收益率曲线指定列序列（近 11 年，覆盖 10 年窗口，可回填缺口） */
+/** 拉取美国财政部官方收益率曲线指定列序列（近 21 年，覆盖 20 年窗口，可回填缺口） */
 async function fetchTreasurySeries(columnName) {
-  const years = Array.from({ length: 11 }, (_, i) => new Date().getFullYear() - i);
+  const years = Array.from({ length: 21 }, (_, i) => new Date().getFullYear() - i);
   const out = [];
   for (const year of years) {
     try {
@@ -238,7 +238,7 @@ async function fetchTreasurySeries(columnName) {
       console.warn(`  ! treasury.gov ${year} 年数据获取失败: ${e.message}`);
     }
   }
-  if (out.length === 0) throw new Error('treasury.gov 近 11 年均无有效数据');
+  if (out.length === 0) throw new Error('treasury.gov 近 21 年均无有效数据');
   return out;
 }
 
@@ -324,7 +324,7 @@ const INDEX_MIN_OK = 120;
  * Yahoo 对 A 股指数会间歇性只回 1 个点——index-csi300.json 就这样被写成 1 条并连续
  * 三周多无人察觉。东财返回格式最省：klines: ["日期,收盘", ...]（升序）。
  */
-async function fetchEastmoneyDaily(secid, limit = 1300) {
+async function fetchEastmoneyDaily(secid, limit = 10000) {
   const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get`
     + `?secid=${secid}&fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=1&end=20500101&lmt=${limit}`;
   const data = await (await fetchWithRetry(url)).json();
@@ -352,8 +352,15 @@ async function fetchTencentDaily(txSymbol, limit = 1825) {
   return rows.map((r) => ({ date: String(r[0]), value: parseFloat(r[2]) }));
 }
 
-async function fetchYahooDaily(symbol, range = '10y') {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`;
+/**
+ * Yahoo 日线。注意：官方 range 只认到 10y，15y/20y 会被忽略成默认 1y；
+ * 且 range=max 配 interval=1d 实际返回月线降采样。统一用 period1/period2 时间戳拿真日线。
+ */
+async function fetchYahooDaily(symbol, years = 20) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const period1 = nowSec - years * 365 * 24 * 3600;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`
+    + `?period1=${period1}&period2=${nowSec}&interval=1d`;
   const data = await (await fetchWithRetry(url)).json();
   const result = data?.chart?.result?.[0];
   if (!result) throw new Error(`Yahoo 返回无效数据: ${symbol}`);
@@ -410,7 +417,7 @@ async function updateIndices() {
       }
 
       if (series.length === 0) throw new Error('空数据');
-      // A 股指数只保留 5 年窗口；其余指数走全局 10 年
+      // A 股指数与其余指数统一走 20 年窗口（东财 limit=10000 已能拉满）
       writeSeriesGuarded(filename, series, cfg.cn ? { trimDays: CN_INDEX_DAYS } : {});
       const last = series[series.length - 1];
       const stored = storedSeriesLen(filename);
@@ -438,7 +445,7 @@ const METALS_MAP = {
 
 const TD_API_KEY = '4f4e965acd514b20b30af066c1830ffa';
 
-async function fetchTwelveDataHistory(tdSymbol, outputsize = 2600) {
+async function fetchTwelveDataHistory(tdSymbol, outputsize = 5000) {
   const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(tdSymbol)}&interval=1day&outputsize=${outputsize}&apikey=${TD_API_KEY}`;
   const data = await (await fetchWithRetry(url)).json();
   if (data.code === 404 || data.status === 'error') {
