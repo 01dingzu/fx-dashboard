@@ -24,7 +24,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // 允许用 FX_DATA_DIR 指向别处：测试脚本靠它把写入引到临时目录，不碰真实 data/
 const DATA_DIR = process.env.FX_DATA_DIR || join(__dirname, '..', 'data');
-const HISTORY_DAYS = 1095; // 3 年历史（看板最长 3 年 + 余量）
+const HISTORY_DAYS = 3650; // 10 年历史（看板最长 10 年 + 余量）
+const CN_INDEX_DAYS = 1825; // A 股指数只保留 5 年（国内源拉不到更久，避免 10 年线上半截曲线）
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -115,7 +116,7 @@ function storedSeriesLen(filename) {
  *       只接受比旧文件更新的日期，绝不覆盖任何历史点位；其余情况正常合并。
  */
 function writeSeriesGuarded(filename, incoming, opts = {}) {
-  const { minOld = 60, minRatio = 0.5, trim = true } = opts;
+  const { minOld = 60, minRatio = 0.5, trim = true, trimDays = HISTORY_DAYS } = opts;
   const path = join(DATA_DIR, filename);
   let old = [];
   if (existsSync(path)) {
@@ -139,7 +140,7 @@ function writeSeriesGuarded(filename, incoming, opts = {}) {
   }
 
   const merged = mergeByDate(old, payload);
-  const finalArr = trim ? trimSeries(merged) : merged;
+  const finalArr = trim ? trimSeries(merged, trimDays) : merged;
   if (finalArr.length === 0) {
     console.warn(`  ! ${filename} 合并后为空，保留旧文件`);
     return false;
@@ -211,9 +212,9 @@ function trimSeries(arr, days = HISTORY_DAYS) {
   return arr.filter(item => item.date >= cutoff);
 }
 
-/** 拉取美国财政部官方收益率曲线指定列序列（当年 + 上一年，可回填缺口） */
+/** 拉取美国财政部官方收益率曲线指定列序列（近 11 年，覆盖 10 年窗口，可回填缺口） */
 async function fetchTreasurySeries(columnName) {
-  const years = [new Date().getFullYear(), new Date().getFullYear() - 1, new Date().getFullYear() - 2];
+  const years = Array.from({ length: 11 }, (_, i) => new Date().getFullYear() - i);
   const out = [];
   for (const year of years) {
     try {
@@ -237,7 +238,7 @@ async function fetchTreasurySeries(columnName) {
       console.warn(`  ! treasury.gov ${year} 年数据获取失败: ${e.message}`);
     }
   }
-  if (out.length === 0) throw new Error('treasury.gov 两年均无有效数据');
+  if (out.length === 0) throw new Error('treasury.gov 近 11 年均无有效数据');
   return out;
 }
 
@@ -323,7 +324,7 @@ const INDEX_MIN_OK = 120;
  * Yahoo 对 A 股指数会间歇性只回 1 个点——index-csi300.json 就这样被写成 1 条并连续
  * 三周多无人察觉。东财返回格式最省：klines: ["日期,收盘", ...]（升序）。
  */
-async function fetchEastmoneyDaily(secid, limit = 800) {
+async function fetchEastmoneyDaily(secid, limit = 1300) {
   const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get`
     + `?secid=${secid}&fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=1&end=20500101&lmt=${limit}`;
   const data = await (await fetchWithRetry(url)).json();
@@ -341,7 +342,7 @@ async function fetchEastmoneyDaily(secid, limit = 800) {
  * 000300.SS 只回 1 个点。没有这一级，沪深300 在 CI 里就永远补不上新数据。
  * 返回 data[symbol].day（或 qfqday）：[[日期, 开, 收, 高, 低, 量], ...]（升序）。
  */
-async function fetchTencentDaily(txSymbol, limit = 800) {
+async function fetchTencentDaily(txSymbol, limit = 1825) {
   const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get`
     + `?param=${txSymbol},day,,,${limit},`;
   const data = await (await fetchWithRetry(url, { headers: { Referer: 'https://gu.qq.com/' } })).json();
@@ -351,7 +352,7 @@ async function fetchTencentDaily(txSymbol, limit = 800) {
   return rows.map((r) => ({ date: String(r[0]), value: parseFloat(r[2]) }));
 }
 
-async function fetchYahooDaily(symbol, range = '3y') {
+async function fetchYahooDaily(symbol, range = '10y') {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d`;
   const data = await (await fetchWithRetry(url)).json();
   const result = data?.chart?.result?.[0];
@@ -409,7 +410,8 @@ async function updateIndices() {
       }
 
       if (series.length === 0) throw new Error('空数据');
-      writeSeriesGuarded(filename, series);
+      // A 股指数只保留 5 年窗口；其余指数走全局 10 年
+      writeSeriesGuarded(filename, series, cfg.cn ? { trimDays: CN_INDEX_DAYS } : {});
       const last = series[series.length - 1];
       const stored = storedSeriesLen(filename);
       const note = stored === series.length ? '' : ` → 文件 ${stored} 条(窗口裁剪)`;
@@ -436,7 +438,7 @@ const METALS_MAP = {
 
 const TD_API_KEY = '4f4e965acd514b20b30af066c1830ffa';
 
-async function fetchTwelveDataHistory(tdSymbol, outputsize = 800) {
+async function fetchTwelveDataHistory(tdSymbol, outputsize = 2600) {
   const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(tdSymbol)}&interval=1day&outputsize=${outputsize}&apikey=${TD_API_KEY}`;
   const data = await (await fetchWithRetry(url)).json();
   if (data.code === 404 || data.status === 'error') {

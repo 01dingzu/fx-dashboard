@@ -458,6 +458,7 @@ body {
 /* ===== 时间范围 ===== */
 .time-range-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 16px;
   background: var(--bg-card);
