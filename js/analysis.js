@@ -465,8 +465,9 @@ const Analysis = {
   /**
    * 渲染变动因素分析
    */
-  renderFactors(stats, asset) {
+  renderFactors(stats, asset, series) {
     const container = document.getElementById('factors-content');
+    const quantSeries = series || (typeof App !== 'undefined' && App.currentSeries) || [];
 
     if (!stats) {
       container.innerHTML = '<p style="color:var(--text-secondary);">数据不足，无法分析</p>';
@@ -556,11 +557,13 @@ const Analysis = {
         <div class="factor-summary-title">变动概述</div>
         <div class="factor-summary-text">${summary}</div>
       </div>
+      <div id="factor-quant" class="factor-quant"></div>
       ${factorGroups.map(g => `
         <div class="factor-group">
           <div class="factor-group-header">
             <div class="factor-group-icon" style="background:${g.color}22;color:${g.color}">${g.icon}</div>
             <div class="factor-group-title">${g.title}</div>
+            <span class="fq-group-badge" data-fq-group="${g.title}">待实测</span>
           </div>
           <ul class="factor-group-items">
             ${g.items.map(f => `
@@ -573,6 +576,12 @@ const Analysis = {
         </div>
       `).join('')}
     `;
+
+    // 定量验证：结构指标 + 驱动因子实测关联（异步加载本地日频序列）
+    if (typeof FactorQuant !== 'undefined') {
+      FactorQuant.render(document.getElementById('factor-quant'), stats, asset, quantSeries)
+        .catch(err => console.warn('[factor-quant] 渲染失败', err));
+    }
   },
 
   /**

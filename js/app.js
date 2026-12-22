@@ -94,7 +94,7 @@ const App = {
       // 渲染分析
       const stats = Analysis.computeStats(series);
       Analysis.renderStats(stats, asset);
-      Analysis.renderFactors(stats, asset);
+      Analysis.renderFactors(stats, asset, series);
       Analysis.renderNews(asset);
 
     } catch (err) {
