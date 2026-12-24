@@ -28,15 +28,28 @@ const FactorQuant = {
     { id: 'CSI300',name: '沪深300',      file: 'data/index-csi300.json',    mode: 'pct', unit: '%', group: '经济基本面' },
     { id: 'HSI',   name: '恒生指数',     file: 'data/index-hsi.json',       mode: 'pct', unit: '%', group: '经济基本面' },
     { id: 'N225',  name: '日经225',      file: 'data/index-n225.json',      mode: 'pct', unit: '%', group: '经济基本面' },
-    { id: 'IXIC',  name: '纳斯达克',     file: 'data/index-ixic.json',      mode: 'pct', unit: '%', group: '供需与产业因素' }
+    { id: 'IXIC',  name: '纳斯达克',     file: 'data/index-ixic.json',      mode: 'pct', unit: '%', group: '供需与产业因素' },
+
+    // —— 驱动序列池扩展：FRED 官方 CSV（factor-*.json），与本批 CNY 货币对配套 ——
+    // 共同点：都不含 CNY 分母，与 safe-rmb-rates.json 的标的序列不产生恒等式同源。
+    // excludeFor：结构性同源，即使被货币对配置点名也不加载（如广义美元指数中欧元权重最大）。
+    { id: 'USDIDX', name: '贸易加权美元指数', file: 'data/factor-usd-index.json', mode: 'pct', unit: '%', group: '市场情绪与资金流动', excludeFor: ['EUR/CNY'] },
+    { id: 'WTI',    name: 'WTI 原油',        file: 'data/factor-wti.json',       mode: 'pct', unit: '%', group: '供需与产业因素' },
+    { id: 'USDEUR', name: '美元/欧元',       file: 'data/factor-usdeur.json',    mode: 'pct', unit: '%', group: '市场情绪与资金流动' },
+    { id: 'USDJPY', name: '美元/日元',       file: 'data/factor-usdjpy.json',    mode: 'pct', unit: '%', group: '市场情绪与资金流动' },
+    { id: 'USDKRW', name: '美元/韩元',       file: 'data/factor-usdkrw.json',    mode: 'pct', unit: '%', group: '市场情绪与资金流动' },
+    { id: 'USDHKD', name: '美元/港币',       file: 'data/factor-usdhkd.json',    mode: 'pct', unit: '%', group: '市场情绪与资金流动' },
+    // —— 复用已有 index 文件，零新增文件、零新增请求 ——
+    { id: 'GDAXI',  name: '德国DAX',         file: 'data/index-gdaxi.json',      mode: 'pct', unit: '%', group: '经济基本面' },
+    { id: 'KS11',   name: '韩国KOSPI',       file: 'data/index-ks11.json',      mode: 'pct', unit: '%', group: '经济基本面' }
   ],
 
   // 分组 → 该组可用的驱动 id（用于「实测」徽标）
   GROUP_DRIVERS: {
     '利率与货币政策': ['US10Y', 'US2Y'],
-    '经济基本面': ['GSPC', 'USDCNY', 'CSI300', 'HSI', 'N225'],
-    '市场情绪与资金流动': ['VIX'],
-    '供需与产业因素': ['XAU', 'XAG', 'IXIC'],
+    '经济基本面': ['GSPC', 'USDCNY', 'CSI300', 'HSI', 'N225', 'GDAXI', 'KS11'],
+    '市场情绪与资金流动': ['VIX', 'USDIDX', 'USDEUR', 'USDJPY', 'USDKRW', 'USDHKD'],
+    '供需与产业因素': ['XAU', 'XAG', 'IXIC', 'WTI'],
     '政治与制度因素': [],   // 无高频代理，明确标注，不编数据
     '其他因素': []
   },
@@ -177,7 +190,16 @@ const FactorQuant = {
     };
   },
 
-  /** 按资产类型挑驱动，排除标的自身（同源序列会产生 r=1 的假关联） */
+  /**
+   * 挑驱动：优先查 factor-pairs.js 的货币对配置，未配置的资产回退到原「按类型排除自身 + 截断」逻辑。
+   *
+   * 同源排除分三层：
+   *   1) 文件级：metal/bond/index 标的自己的历史文件；
+   *   2) 旧有的 USDCNY 特判；
+   *   3) 列级：CNY 对（target=CNY）的标的正是 safe-rmb-rates.json 的 base 列，
+   *      任何以该文件同列为驱动的条目都排除。这一层是本批 5 个 CNY 对的关键，
+   *      否则 HKD/CNY 配 HKD 列会算出 r=1 的恒等式。
+   */
   pickDrivers(asset) {
     const selfFile = {
       metal: `data/metals-${(asset.params.symbol || '').toLowerCase()}.json`,
@@ -187,8 +209,22 @@ const FactorQuant = {
     // safe-rmb-rates.json 的 USD 列 = 1 USD 兑人民币，正是 USD/CNY 标的本身
     const fxSelfId = (asset.type === 'fx' && asset.params.base === 'USD' && asset.params.target === 'CNY')
       ? 'USDCNY' : null;
-    return this.DRIVERS
-      .filter(d => d.file !== selfFile && d.id !== fxSelfId)
+    const selfColumn = (asset.type === 'fx' && asset.params.target === 'CNY')
+      ? asset.params.base : null;
+
+    const pool = this.DRIVERS.filter(d =>
+      d.file !== selfFile && d.id !== fxSelfId &&
+      !(selfColumn && d.file === 'data/safe-rmb-rates.json' && d.column === selfColumn)
+    );
+
+    const pairCode = asset.type === 'fx' ? asset.code : null;
+    const pairs = (typeof FACTOR_PAIRS !== 'undefined') ? FACTOR_PAIRS : {};
+    const cfg = pairCode && pairs[pairCode];
+    if (!cfg) return pool.slice(0, this.MAX_DRIVERS);   // 其余标的保持原行为，不回归
+
+    return cfg.drivers
+      .map(id => pool.find(d => d.id === id))
+      .filter(d => d && !(d.excludeFor || []).includes(pairCode))
       .slice(0, this.MAX_DRIVERS);
   },
 
@@ -281,7 +317,7 @@ const FactorQuant = {
       <div class="fq-title">数据验证 · 驱动因子实测关联 <span class="fq-note">同区间日频数据 · 按 |r| 排序</span></div>
       <div class="fq-lead">本区间关联最强：<b>${top.name}</b>（r = ${top.r >= 0 ? '+' : ''}${top.r.toFixed(3)}，
         解释力 ${(top.r2 * 100).toFixed(1)}%，方向一致率 ${top.agree.toFixed(1)}%），
-        区间自身变动 <b>${fmtNet(top)}</b>${Math.abs(top.r) > 0.995 ? '<span class="fq-warn">（|r|≈1，疑似同源序列，仅供参考）</span>' : ''}。</div>
+        区间自身变动 <b>${fmtNet(top)}</b>${Math.abs(top.r) > 0.90 ? '<span class="fq-warn">（|r|>0.90，疑似结构性同源或强共线，仅供参考）</span>' : ''}。</div>
       <div class="fq-table-wrap">
         <table class="fq-table">
           <thead><tr>
@@ -301,7 +337,7 @@ const FactorQuant = {
                 </td>
                 <td class="fq-num">${m.agree.toFixed(1)}%</td>
                 <td class="fq-num" title="标的日变动% / 驱动日变动${m.unit}">${m.beta >= 0 ? '+' : ''}${m.beta.toFixed(m.mode === 'abs' ? 3 : 2)} <span class="fq-dim">${betaUnit(m)}</span></td>
-                <td class="fq-dim">${m.n}</td>
+                <td class="fq-dim"${m.n < 60 ? ' title="样本偏少，r 可能不稳定"' : ''}>${m.n}${m.n < 60 ? ' <span class="fq-warn">偏少</span>' : ''}</td>
               </tr>
             `).join('')}
           </tbody>

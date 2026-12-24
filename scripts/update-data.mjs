@@ -7,6 +7,7 @@
  *   index-*.json             全球股市指数（A 股走东方财富，其余 Yahoo Finance）
  *   metals-*.json            贵金属历史（Yahoo Finance + gold-api 最新价）
  *   metals-current.json      贵金属现价（gold-api.com）
+ *   factor-*.json            驱动因子序列（FRED 官方 CSV，供 factor-quant.js 实测关联用）
  *
  * 说明: 原设计的数据源为中国外汇交易中心(SAFE)官方中间价，但其接口
  * 反爬严格且对海外 IP 不稳定（GitHub Actions runner 在海外），
@@ -168,7 +169,7 @@ function normalizeSeries(arr) {
 const CNY_CURRENCIES = ['USD', 'EUR', 'GBP', 'HKD', 'JPY', 'AUD', 'NZD', 'SGD', 'CHF', 'CAD', 'KRW', 'THB', 'MYR', 'ZAR'];
 
 async function updateRmbRates() {
-  console.log('[1/5] 人民币汇率 (Frankfurter ECB 参考汇率)...');
+  console.log('[1/6] 人民币汇率 (Frankfurter ECB 参考汇率)...');
   const start = daysAgo(HISTORY_DAYS);
   const end = fmtDate(new Date());
   const to = CNY_CURRENCIES.join(',');
@@ -243,7 +244,7 @@ async function fetchTreasurySeries(columnName) {
 }
 
 async function updateTreasury() {
-  console.log('[2/5] 美国国债收益率 (treasury.gov 官方, FRED 兜底)...');
+  console.log('[2/6] 美国国债收益率 (treasury.gov 官方, FRED 兜底)...');
   for (const [filename, cfg] of Object.entries(TREASURY_MAP)) {
     let series = [];
     let source = '';
@@ -375,7 +376,7 @@ async function fetchYahooDaily(symbol, years = 20) {
 }
 
 async function updateIndices() {
-  console.log('[3/5] 股市指数 (A 股走东财→腾讯, 其余 Yahoo Finance)...');
+  console.log('[3/6] 股市指数 (A 股走东财→腾讯, 其余 Yahoo Finance)...');
   let ok = 0, fail = 0;
   for (const [filename, cfg] of Object.entries(INDEX_MAP)) {
     try {
@@ -467,7 +468,7 @@ async function fetchGoldApiPrice(symbol) {
 }
 
 async function updateMetalsHistory() {
-  console.log('[4/5] 贵金属历史 (Yahoo + gold-api)...');
+  console.log('[4/6] 贵金属历史 (Yahoo + gold-api)...');
   for (const [filename, cfg] of Object.entries(METALS_MAP)) {
     try {
       let series = [];
@@ -533,7 +534,7 @@ async function updateMetalsHistory() {
 // 格式: { XAU: {price, updatedAt}, ... }
 
 async function updateMetalsCurrent() {
-  console.log('[5/5] 贵金属现价 (gold-api.com)...');
+  console.log('[5/6] 贵金属现价 (gold-api.com)...');
   const result = {};
   for (const symbol of ['XAU', 'XAG', 'XPT', 'XPD']) {
     try {
@@ -548,6 +549,63 @@ async function updateMetalsCurrent() {
   writeJsonIfChanged('metals-current.json', result);
 }
 
+// ---------- 6. 驱动因子序列 (factor-*.json) ----------
+// 格式: [{date, value}]
+// 源: FRED fredgraph.csv（官方、无需 key、日频 CSV、覆盖 20 年窗口）
+//
+// 为什么不用 Yahoo 新 symbol：本机与部分网络环境对 query1/query2 返回 403，
+// 且新 symbol 的 20 年 period1/period2 回看能力需逐个实测；FRED 这批序列
+// 实测 2026-12-24 全部 HTTP 200、有效条数 5255–14027、起点早于 20 年窗口。
+// 口径注意：这里只放「与人民币中间价分母无关」的序列。safe-rmb-rates.json
+// 的 14 列共享同一个 CNY 分母，直接拿当驱动会产生同源假关联，交叉用途由
+// factor-quant.js 的 column 配置单独处理并标注。
+const FACTOR_MAP = {
+  'factor-usd-index.json': { fred: 'DTWEXBGS',  label: '贸易加权美元指数(广义)' },
+  'factor-wti.json':       { fred: 'DCOILWTICO', label: 'WTI 原油' },
+  'factor-usdeur.json':    { fred: 'DEXUSEU',    label: '美元/欧元' },
+  'factor-usdjpy.json':    { fred: 'DEXJPUS',    label: '美元/日元' },
+  'factor-usdkrw.json':    { fred: 'DEXKOUS',    label: '美元/韩元' },
+  'factor-usdhkd.json':    { fred: 'DEXHKUS',    label: '美元/港币' },
+};
+
+/** FRED fredgraph.csv 单序列；缺失值以 "." 表示，直接丢弃 */
+async function fetchFredSeries(id) {
+  const url = `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}`;
+  const csv = await (await fetchWithRetry(url)).text();
+  const lines = csv.trim().split('\n');
+  if (lines.length < 2) throw new Error('FRED 返回空体');
+  const out = [];
+  for (const line of lines.slice(1)) {
+    const [dateRaw, valueRaw] = line.split(',');
+    const date = (dateRaw || '').trim();
+    const value = parseFloat(valueRaw);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && isFinite(value)) out.push({ date, value });
+  }
+  if (out.length === 0) throw new Error('FRED 无有效数值行');
+  return out;
+}
+
+async function updateFactorSeries() {
+  console.log('[6/6] 驱动因子序列 (FRED 官方 CSV)...');
+  let ok = 0, fail = 0;
+  for (const [filename, cfg] of Object.entries(FACTOR_MAP)) {
+    try {
+      const series = normalizeSeries(await fetchFredSeries(cfg.fred));
+      if (series.length === 0) throw new Error('空数据');
+      // 走缩水保护：FRED 偶发只回 1 个点时不能覆盖长历史
+      writeSeriesGuarded(filename, series);
+      const stored = storedSeriesLen(filename);
+      console.log(`  ${filename} (${cfg.fred} ${cfg.label}): 源 ${series.length} 条 → 文件 ${stored} 条, 最新: ${stored ? JSON.parse(readFileSync(join(DATA_DIR, filename), 'utf8')).at(-1).date : '?'}`);
+      ok++;
+    } catch (e) {
+      console.warn(`  ! ${filename} (${cfg.fred}) 获取失败: ${e.message}，保留旧文件`);
+      fail++;
+    }
+  }
+  console.log(`  驱动序列结果: ${ok} 成功 / ${fail} 失败`);
+  if (ok === 0) throw new Error('全部驱动序列获取失败');
+}
+
 // ---------- 主流程 ----------
 
 async function main() {
@@ -560,6 +618,7 @@ async function main() {
     ['股市指数', updateIndices],
     ['贵金属历史', updateMetalsHistory],
     ['贵金属现价', updateMetalsCurrent],
+    ['驱动因子序列', updateFactorSeries],
   ];
 
   const failures = [];
@@ -599,5 +658,8 @@ export {
   trimSeries,
   fetchEastmoneyDaily,
   fetchTencentDaily,
+  fetchFredSeries,
+  updateFactorSeries,
+  FACTOR_MAP,
   INDEX_MAP,
 };
